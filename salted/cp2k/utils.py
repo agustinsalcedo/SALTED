@@ -14,6 +14,7 @@ except ImportError:  # pyscf is optional: only the CP2K periodic-overlap utiliti
     _pyscf_gto = None
 
 from salted.constants import bohr2angs
+from salted.sys_utils import first_coefficients
 
 def init_moments(inp,species,lmax,nmax,rank):
     """Compute basis function integrals relevant for computing total charge, dipole and polarizability tensor"""
@@ -96,27 +97,29 @@ def read_local_pseudo(species, bdir):
     return pseudocharge, rloc
 
 def compute_charge_and_dipole(pseudocharge,natoms,atoms_range_set,atomic_symbols,coords,lmax,nmax,species,charge_integrals,dipole_integrals,coefs,average,parallel,comm):
-    """Compute total charge and dipole moment for the given configuration"""
+    """Compute total charge and dipole moment for the given configuration.
 
-    atoms_range_set = set(atoms_range_set)
+    The error of the total charge is removed from the last l=0 coefficient of every atom of atoms_range_set in coefs.
+    """
+
+    symbols = np.array(atomic_symbols[:natoms])
+    first, _ = first_coefficients(symbols,lmax,nmax)
+    in_range = np.zeros(natoms,bool)
+    in_range[list(atoms_range_set)] = True
+
+    # atoms of this task and integrals of their l=0 functions, for each species
+    nele = 0.0
+    atoms, integrals = {}, {}
+    for spe in np.unique(symbols).tolist():
+        nele += pseudocharge[spe] * np.count_nonzero(symbols==spe)
+        atoms[spe] = np.where(in_range & (symbols==spe))[0]
+        integrals[spe] = np.array([charge_integrals[(spe,0,n)] for n in range(nmax[(spe,0)])])
 
     # Compute unnormalized electron-density integral
-    iaux = 0
-    nele = 0.0
     charge = 0.0
-    for iat in range(natoms):
-        spe = atomic_symbols[iat]
-        nele += pseudocharge[spe]
-        if iat in atoms_range_set:
-            i = 0
-            for l in range(lmax[spe]+1):
-                for n in range(nmax[(spe,l)]):
-                    if l==0:
-                        charge += charge_integrals[(spe,l,n)] * coefs[iaux+i]
-                    i += 2*l+1
-        for l in range(lmax[spe]+1):
-            for n in range(nmax[(spe,l)]):
-                iaux += 2*l+1
+    for spe in atoms:
+        idx = first[atoms[spe],None] + np.arange(nmax[(spe,0)])
+        charge += np.sum(coefs[idx] * integrals[spe])
 
     if parallel:
         comm.Barrier()
@@ -129,36 +132,29 @@ def compute_charge_and_dipole(pseudocharge,natoms,atoms_range_set,atomic_symbols
         dipole[cart[icart]] = 0.0
 
     # Perform dipole calculation
-    iaux = 0
-    for iat in range(natoms):
-        spe = atomic_symbols[iat]
-        if iat in atoms_range_set:
-            i = 0
-            if average:
-                # Add contribution of nuclear pseudocharge to the dipole
-                dipole["x"] += pseudocharge[spe] * coords[iat,0]
-                dipole["y"] += pseudocharge[spe] * coords[iat,1]
-                dipole["z"] += pseudocharge[spe] * coords[iat,2]
-            for l in range(lmax[spe]+1):
-                for n in range(nmax[(spe,l)]):
-                    for im in range(2*l+1):
-                        if l==0:
-                            # Remove charge error from the last radial function
-                            if n==nmax[(spe,l)]-1:
-                                coefs[iaux+i] -= (charge-nele)/(charge_integrals[(spe,l,n)]*natoms)
-                            # Compute l=0 electronic contribution to the dipole
-                            # NB: this is ill-defined in a truly periodic system and/or for systems with a net charge
-                            dipole["x"] -= coefs[iaux+i] * charge_integrals[(spe,l,n)] * coords[iat,0]
-                            dipole["y"] -= coefs[iaux+i] * charge_integrals[(spe,l,n)] * coords[iat,1]
-                            dipole["z"] -= coefs[iaux+i] * charge_integrals[(spe,l,n)] * coords[iat,2]
-                        if l==1:
-                            # Compute l=1 electronic contribution to the dipole
-                            # NB: this follows the correspondence between (-1,0,1) real spherical harmonics and (y,z,x) Cartesian coordinates
-                            dipole[cart[im]] -= coefs[iaux+i] * dipole_integrals[(spe,l,n)]
-                        i += 1
-        for l in range(lmax[spe]+1):
-            for n in range(nmax[(spe,l)]):
-                iaux += 2*l+1
+    for spe in atoms:
+
+        # Charge of every atom: nuclear pseudocharge minus l=0 electronic contribution
+        # NB: this is ill-defined in a truly periodic system and/or for systems with a net charge
+        atom_charge = np.zeros(len(atoms[spe]))
+        if average:
+            atom_charge += pseudocharge[spe]
+        if nmax[(spe,0)] > 0:
+            idx = first[atoms[spe],None] + np.arange(nmax[(spe,0)])
+            # Remove charge error from the last radial function
+            coefs[idx[:,-1]] -= (charge-nele)/(integrals[spe][-1]*natoms)
+            atom_charge -= np.sum(coefs[idx] * integrals[spe],axis=1)
+        dipole["x"] += np.sum(atom_charge * coords[atoms[spe],0])
+        dipole["y"] += np.sum(atom_charge * coords[atoms[spe],1])
+        dipole["z"] += np.sum(atom_charge * coords[atoms[spe],2])
+
+        # Compute l=1 electronic contribution to the dipole
+        # NB: this follows the correspondence between (-1,0,1) real spherical harmonics and (y,z,x) Cartesian coordinates
+        if lmax[spe] > 0:
+            for n in range(nmax[(spe,1)]):
+                for im in range(3):
+                    idx = first[atoms[spe]] + nmax[(spe,0)] + 3*n + im
+                    dipole[cart[im]] -= np.sum(coefs[idx]) * dipole_integrals[(spe,1,n)]
 
     if parallel:
         comm.Barrier()

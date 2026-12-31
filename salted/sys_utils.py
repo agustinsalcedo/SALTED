@@ -238,6 +238,25 @@ def check_MPI_tasks_count(comm, num_items: int, item_name: str = "items"):
             exit()
 
 
+def first_coefficients(atomic_symbols, lmax: dict[str, int], nmax: dict[tuple[str, int], int]):
+    """Position of every atom in the vector of density coefficients, which runs over (atom, l, n, m).
+
+    Args:
+        atomic_symbols: species of the atoms, list or array
+        lmax, nmax: basis set, for l up to lmax[spe] (which may be below the lmax of the basis)
+
+    Returns:
+        first (np.ndarray): position of the first coefficient of every atom
+        size (int): length of the vector
+    """
+    symbols = np.array(atomic_symbols)
+    ncoefs = np.zeros(len(symbols), int)
+    for spe in np.unique(symbols).tolist():
+        ncoefs[symbols == spe] = sum((2 * l + 1) * nmax[(spe, l)] for l in range(lmax[spe] + 1))
+    first = np.cumsum(ncoefs) - ncoefs
+    return first, int(ncoefs.sum())
+
+
 def distribute_jobs(comm, jobs: list | np.ndarray, root: int = 0) -> list | np.ndarray:
     """
     Distribute a list of jobs (e.g. indices) among MPI ranks using np.array_split for even distribution.
