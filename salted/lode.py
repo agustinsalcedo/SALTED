@@ -12,6 +12,9 @@ of the smeared atoms of species a, expanded around atom i, is a sum over recipro
 
 k and -k are summed together, which leaves a real matrix product: (centres and species) x k, times
 k x (nlm). The second matrix depends only on the cell and on the descriptor (see get_table).
+
+In a rectangular cell the k-vectors (+-kx,+-ky,+-kz) are summed together, which leaves an eighth of them and one
+product for each of the 8 parities of Y_lm in x, y and z (see build_mirror_table).
 """
 
 import math
@@ -189,6 +192,16 @@ def _fill_table(table, pref, radial, Y, lvec):
                 table[k,i*nrad+n] = pref[k]*radial[lvec[i,0],k,n]*Y[k,lvec[i,1]] if k < nk else 0.0
 
 
+def table_factors(cell, khat, knorm, sig, rcut, nrad, nang, accuracy):
+    """The factors 4pi/V v(k), shape (nk,), R_nl(k), shape (nang+1,nk,nrad), and Y_lm(k), shape (nk,(nang+1)**2)"""
+    kcut = 1.2*np.pi/sig
+    width, ortho = gto_basis(nrad,rcut)
+    radial = np.stack([splined_radial_integral(knorm,l,width,ortho,kcut,accuracy) for l in range(nang+1)])
+    Y = spherical_harmonics(nang,khat)
+    pref = 4*np.pi/abs(np.linalg.det(cell)) * 4*np.pi*np.exp(-0.5*knorm*knorm*sig*sig)/(knorm*knorm)
+    return pref, radial, Y
+
+
 def build_table(cell, sig, rcut, nrad, nang, accuracy):
     """Everything that depends only on the cell and on the descriptor settings.
 
@@ -202,11 +215,9 @@ def build_table(cell, sig, rcut, nrad, nang, accuracy):
     nk = len(gvec)
     if nk == 0:
         raise ValueError(f"no k-vectors for the LODE expansion: the cell is too small for {sig=}")
-    width, ortho = gto_basis(nrad,rcut)
-    radial = np.stack([(-1.0)**((l+1)//2) * splined_radial_integral(knorm,l,width,ortho,kcut,accuracy)
-                       for l in range(nang+1)])
-    Y = spherical_harmonics(nang,khat)
-    pref = 4*np.pi/abs(np.linalg.det(cell)) * 4*np.pi*np.exp(-0.5*knorm*knorm*sig*sig)/(knorm*knorm)
+    pref, radial, Y = table_factors(cell,khat,knorm,sig,rcut,nrad,nang,accuracy)
+    for l in range(nang+1):
+        radial[l] *= (-1.0)**((l+1)//2)
     tables = []
     for parity in range(2):
         lvec = np.array([[l,l*l+i] for l in range(parity,nang+1,2) for i in range(2*l+1)],int).reshape(-1,2)
@@ -216,12 +227,69 @@ def build_table(cell, sig, rcut, nrad, nang, accuracy):
     return gvec, nmax, tables[0], tables[1]
 
 
+def is_rectangular(cell):
+    """Are the cell vectors along x, y and z?"""
+    return np.count_nonzero(cell) == 3 and np.all(np.diag(cell) > 0)
+
+
+def build_mirror_table(cell, sig, rcut, nrad, nang, accuracy):
+    """Counterpart of build_table for a rectangular cell, with the k-vectors that have no negative component.
+
+    The others are their mirror images. With x = r_i-r_j, the sum of i^l exp(ik.x) Y_lm(k) over the images of k is
+
+        2^p i^l i^q Y_lm(k) t(kx x) t(ky y) t(kz z)
+
+    where p is the number of components of k that are not zero, t the cosine for the directions in which Y_lm is even
+    and the sine for the q directions in which it is odd. l+q is even, so the result is real.
+
+    Returns:
+        runs: k-vectors that differ only in gz, which increases by 1: first and last+1 k-vector, gx, gy and first gz.
+            No run extends over a multiple of KBLOCK
+        nmax: largest integer component along each direction
+        tables: for each parity (4*odd in x + 2*odd in y + odd in z), 4pi/V v(k) 2^p i^(l+q) R_nl(k) Y_lm(k). One row
+            per k-vector, plus rows of zeros up to a multiple of 4
+        place: parity and position in the table of every lm
+    """
+    kcut = 1.2*np.pi/sig  # featomic's default
+    gvec, khat, knorm, nmax = k_vectors(cell,kcut)
+    keep = np.all(gvec >= 0,axis=1)
+    gvec, khat, knorm = gvec[keep], khat[keep], knorm[keep]
+    nk = len(gvec)
+    if nk == 0:
+        raise ValueError(f"no k-vectors for the LODE expansion: the cell is too small for {sig=}")
+    pref, radial, Y = table_factors(cell,khat,knorm,sig,rcut,nrad,nang,accuracy)
+    pref = pref * 2.0**np.count_nonzero(gvec,axis=1)
+
+    lvecs = [[] for parity in range(8)]
+    place = np.zeros(((nang+1)**2,2),int)
+    for l in range(nang+1):
+        for m in range(-l,l+1):
+            # Y_lm is a polynomial in z times Re (x+iy)^m or, for negative m, Im (x+iy)^|m|
+            odd = [(abs(m)+(m < 0))%2, int(m < 0), (l+m)%2]
+            parity = 4*odd[0] + 2*odd[1] + odd[2]
+            Y[:,l*l+l+m] *= (-1.0)**((l+sum(odd))//2)
+            place[l*l+l+m] = parity, len(lvecs[parity])
+            lvecs[parity].append([l,l*l+l+m])
+    tables = []
+    for lvec in lvecs:
+        table = np.empty((nk+(-nk)%4,len(lvec)*nrad))
+        _fill_table(table,pref,radial,Y,np.array(lvec,int).reshape(-1,2))
+        tables.append(table)
+
+    new_run = np.any(np.diff(gvec[:,:2],axis=0,prepend=-1) != 0,axis=1) | (np.arange(nk)%KBLOCK == 0)
+    start = np.where(new_run)[0]
+    runs = np.column_stack([start,np.append(start[1:],nk),gvec[start]])
+    return runs, nmax, tuple(tables), place
+
+
 def get_table(cell, sig, rcut, nrad, nang, accuracy):
-    """build_table, computed again only if the cell or the settings change (MD at fixed cell)"""
+    """build_table or, for a rectangular cell, build_mirror_table. Computed again only if the cell or the settings
+    change (MD at fixed cell)"""
     key = (cell.tobytes(),sig,rcut,nrad,nang,accuracy)
     if _table.get("key") != key:
         _table.clear()  # frees the old table before the new one is built
-        _table.update(value=build_table(cell,sig,rcut,nrad,nang,accuracy),key=key)
+        build = build_mirror_table if is_rectangular(cell) else build_table
+        _table.update(value=build(cell,sig,rcut,nrad,nang,accuracy),key=key)
     return _table["value"]
 
 
@@ -318,6 +386,105 @@ def project(omega, phase1, phase2, phase3, gvec, nmax, sf, table_even, table_odd
             offset[l%2] += (2*l+1)*nrad
 
 
+@_njit_cached(parallel=True, fastmath=True)
+def mirror_structure_factors(cos1, sin1, cos2, sin2, cos3, sin3, runs, channel, nspe, edges):
+    """Counterpart of structure_factors for a rectangular cell, shape (nspe,8,nk).
+
+    sf[a,4*sx+2*sy+sz,k] = sum_(j in a) t(kx x_j) t(ky y_j) t(kz z_j), with t the sine in the directions where s = 1
+    and the cosine in the others.
+    """
+    sf = np.zeros((nspe,8,runs[-1,1]))
+    for ib in prange(len(edges)-1):
+        k0, k1 = runs[edges[ib],0], runs[edges[ib+1]-1,1]
+        block = np.zeros((nspe,8,k1-k0))
+        for j in range(len(channel)):
+            ispe = channel[j]
+            if ispe < 0:  # species that is not in neighspe
+                continue
+            for irun in range(edges[ib],edges[ib+1]):
+                g1, g2 = runs[irun,2], runs[irun,3]
+                cc, cs = cos1[j,g1]*cos2[j,g2], cos1[j,g1]*sin2[j,g2]
+                sc, ss = sin1[j,g1]*cos2[j,g2], sin1[j,g1]*sin2[j,g2]
+                first, g3 = runs[irun,0]-k0, runs[irun,4]
+                for k in range(runs[irun,1]-runs[irun,0]):
+                    c, s = cos3[j,g3+k], sin3[j,g3+k]
+                    block[ispe,0,first+k] += cc*c
+                    block[ispe,1,first+k] += cc*s
+                    block[ispe,2,first+k] += cs*c
+                    block[ispe,3,first+k] += cs*s
+                    block[ispe,4,first+k] += sc*c
+                    block[ispe,5,first+k] += sc*s
+                    block[ispe,6,first+k] += ss*c
+                    block[ispe,7,first+k] += ss*s
+        sf[:,:,k0:k1] = block
+    return sf
+
+
+@_njit_cached(fastmath=True)
+def _mirror_phases(A, sf, r, c1, s1, c2, s2, cos3, sin3, first, nk):
+    """A[parity,r,k] = sum_j t(kx (x_i-x_j)) t(ky (y_i-y_j)) t(kz (z_i-z_j)) for the k-vectors of one run.
+
+    One direction after the other: cos(a-b) = cos a cos b + sin a sin b, sin(a-b) = sin a cos b - cos a sin b.
+    """
+    for k in range(nk):
+        c3, s3 = cos3[k], sin3[k]
+        t0, t1, t2, t3 = sf[0,first+k], sf[1,first+k], sf[2,first+k], sf[3,first+k]
+        t4, t5, t6, t7 = sf[4,first+k], sf[5,first+k], sf[6,first+k], sf[7,first+k]
+        t0, t1, t2, t3 = c3*t0+s3*t1, s3*t0-c3*t1, c3*t2+s3*t3, s3*t2-c3*t3
+        t4, t5, t6, t7 = c3*t4+s3*t5, s3*t4-c3*t5, c3*t6+s3*t7, s3*t6-c3*t7
+        t0, t2, t1, t3 = c2*t0+s2*t2, s2*t0-c2*t2, c2*t1+s2*t3, s2*t1-c2*t3
+        t4, t6, t5, t7 = c2*t4+s2*t6, s2*t4-c2*t6, c2*t5+s2*t7, s2*t5-c2*t7
+        kb = (first+k)%KBLOCK
+        A[0,r,kb], A[4,r,kb] = c1*t0+s1*t4, s1*t0-c1*t4
+        A[1,r,kb], A[5,r,kb] = c1*t1+s1*t5, s1*t1-c1*t5
+        A[2,r,kb], A[6,r,kb] = c1*t2+s1*t6, s1*t2-c1*t6
+        A[3,r,kb], A[7,r,kb] = c1*t3+s1*t7, s1*t3-c1*t7
+
+
+@_njit_cached(parallel=True, fastmath=True)
+def mirror_project(omega, cos1, sin1, cos2, sin2, cos3, sin3, runs, sf, tables, place, r2c, nrad, centres, edges):
+    """Counterpart of project for a rectangular cell: one matrix product for each parity"""
+    nk = sf.shape[2]
+    nspe = sf.shape[0]
+    nang = omega.shape[0]-1
+    for ib in prange(len(edges)-1):
+        i0, i1 = edges[ib], edges[ib+1]
+        nrow = (i1-i0)*nspe
+        nrow += (-nrow)%4
+        A = np.zeros((8,nrow,KBLOCK))
+        out = [np.zeros((nrow,table.shape[1])) for table in tables]
+
+        run0 = 0
+        for k0 in range(0,nk,KBLOCK):
+            k1 = min(nk,k0+KBLOCK)
+            run1 = run0
+            while run1 < len(runs) and runs[run1,0] < k1:
+                run1 += 1
+            for i in range(i0,i1):
+                iat = centres[i]
+                for irun in range(run0,run1):
+                    g1, g2, g3 = runs[irun,2], runs[irun,3], runs[irun,4]
+                    for ispe in range(nspe):
+                        _mirror_phases(A,sf[ispe],(i-i0)*nspe+ispe,cos1[iat,g1],sin1[iat,g1],cos2[iat,g2],sin2[iat,g2],
+                                       cos3[iat,g3:],sin3[iat,g3:],runs[irun,0],runs[irun,1]-runs[irun,0])
+            run0 = run1
+            # k1 rounded up to a multiple of 4: those rows of the tables are zero
+            for parity in range(8):
+                _add_product(out[parity],A[parity],tables[parity],k0,k1-k0+(k0-k1)%4)
+
+        for l in range(nang+1):
+            for i in range(i0,i1):
+                for m in range(2*l+1):
+                    for mr in range(2*l+1):
+                        x = r2c[l,m,mr]
+                        if x == 0:
+                            continue
+                        parity, col = place[l*l+mr,0], place[l*l+mr,1]
+                        for ispe in range(nspe):
+                            for n in range(nrad):
+                                omega[l,i,m,ispe*nrad+n] += x*out[parity][(i-i0)*nspe+ispe,col*nrad+n]
+
+
 def get_representation_coeffs_atomrange(
     structure: Atoms, rep: str, hyper_params: dict,
     rank: int, neighspe: list[str], species: list[str],
@@ -341,22 +508,30 @@ def get_representation_coeffs_atomrange(
     natoms_range = len(centres)
     nspe = len(neighspe)
 
-    gvec, nmax, table_even, table_odd = get_table(cell,sig,rcut,nrad,nang,accuracy)
-
-    # exp(ik.r) of every atom is the product of three factors, one per reciprocal vector
+    table = get_table(cell,sig,rcut,nrad,nang,accuracy)
     frac = structure.positions @ np.linalg.inv(cell)
-    phases = [np.exp(2j*np.pi*frac[:,i:i+1]*np.arange(-nmax[i],nmax[i]+1)) for i in range(3)]
 
     # position of each atom's species in neighspe, -1 if it is not there
     channel = np.full(len(structure),-1)
     for ispe,spe in enumerate(neighspe):
         channel[structure.numbers == atomic_numbers[spe]] = ispe
-    sf = structure_factors(*phases,gvec,nmax,channel,nspe,_edges(len(gvec),SF_BLOCK))
 
     r2c = np.zeros((nang+1,2*nang+1,2*nang+1),complex)
     for l in range(nang+1):
         r2c[l,:2*l+1,:2*l+1] = np.conj(complex_to_real_transformation([2*l+1])[0].T)
     omega = np.zeros((nang+1,natoms_range,2*nang+1,nspe*nrad),complex)
-    project(omega,*phases,gvec,nmax,sf,table_even,table_odd,r2c,nrad,centres,_edges(natoms_range,CENTRE_BLOCK))
+
+    # exp(ik.r) of every atom is the product of three factors, one per reciprocal vector
+    if is_rectangular(cell):
+        runs, nmax, tables, place = table
+        phases = [func(2*np.pi*frac[:,i:i+1]*np.arange(nmax[i]+1)) for i in range(3) for func in (np.cos,np.sin)]
+        runs_per_block = math.ceil(SF_BLOCK*len(runs)/runs[-1,1])
+        sf = mirror_structure_factors(*phases,runs,channel,nspe,_edges(len(runs),runs_per_block))
+        mirror_project(omega,*phases,runs,sf,tables,place,r2c,nrad,centres,_edges(natoms_range,CENTRE_BLOCK))
+    else:
+        gvec, nmax, table_even, table_odd = table
+        phases = [np.exp(2j*np.pi*frac[:,i:i+1]*np.arange(-nmax[i],nmax[i]+1)) for i in range(3)]
+        sf = structure_factors(*phases,gvec,nmax,channel,nspe,_edges(len(gvec),SF_BLOCK))
+        project(omega,*phases,gvec,nmax,sf,table_even,table_odd,r2c,nrad,centres,_edges(natoms_range,CENTRE_BLOCK))
 
     return omega

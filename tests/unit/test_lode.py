@@ -17,6 +17,7 @@ CELLS = {
     "cubic": np.diag([10.0, 10.0, 10.0]),  # a shell of k-vectors lies exactly on the cutoff for sig = 1
     "triclinic": np.array([[10.0, 0.0, 0.0], [1.23, 11.0, 0.0], [-0.35, 1.12, 12.0]]),
     "hexagonal": np.array([[10.0, 0.0, 0.0], [-5.0, 75**0.5, 0.0], [0.0, 0.0, 14.0]]),
+    "rectangular": np.diag([7.0, 9.0, 45.0]),
 }
 
 
@@ -45,6 +46,30 @@ def assert_same(new, ref):
 def test_matches_featomic(cell, settings):
     atoms = structure(cell)
     assert_same(*expansions(atoms, range(len(atoms)), **settings))
+
+
+@pytest.mark.parametrize("lengths", [(7.0, 9.0, 45.0), (10.0, 10.0, 10.0), (3.0, 60.0, 8.0), (3.0, 3.0, 200.0)])
+def test_mirror_images_of_k(lengths, monkeypatch):
+    """a rectangular cell gives the same expansion with and without the sum over mirror images"""
+    atoms = structure()
+    atoms.set_cell(np.diag(lengths), scale_atoms=True)
+    atoms.positions[:3] = [[0.0, 0.0, 0.0], [0.5 * lengths[0], 0.0, 0.0], [0.0, 1.0, 0.5 * lengths[2]]]  # symmetric points
+    args = (atoms, range(3, 30))
+    new = expansions(*args)[0]
+    assert len(lode._table["value"][2]) == 8  # one table for each parity
+    monkeypatch.setattr(lode, "is_rectangular", lambda cell: False)
+    lode._table.clear()
+    ref = expansions(*args)[0]
+    lode._table.clear()
+    for l in range(len(ref)):
+        np.testing.assert_allclose(new[l], ref[l], rtol=0, atol=2e-14 * np.abs(ref[l]).max())
+
+
+def test_rectangular_cells():
+    assert lode.is_rectangular(np.diag([5.0, 6.0, 7.0]))
+    assert not lode.is_rectangular(np.diag([5.0, -6.0, 7.0]))
+    assert not lode.is_rectangular(np.array([[0.0, 5.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 5.0]]))
+    assert not lode.is_rectangular(CELLS["triclinic"])
 
 
 def test_neighbours_that_are_not_centres():
