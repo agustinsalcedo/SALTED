@@ -843,22 +843,33 @@ def equicombsparse_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,la
         _atom_features(p[iat], iat, nang1, nang2, nrad1, nrad2, v1, v2, llmax, llvec, lam, W, cpm, start, sn1, sn2, scol)
     return p
 
-@_njit_cached(parallel=True, fastmath={"reassoc","contract","arcp","nsz"})
-def project_features(p, atoms, folded):
+
+@_njit_cached(fastmath={"reassoc","contract","arcp","nsz"})
+def _project_features(c, p, folded):
+    """c[n,mu] = sum_f folded[n,f] p[mu,f]. fastmath without nnan and ninf: a NaN feature gives NaN"""
+    for n in range(folded.shape[0]):
+        for imu in range(p.shape[0]):
+            s = 0.0
+            for f in range(p.shape[1]):
+                s += folded[n,f] * p[imu,f]
+            c[n,imu] = s
+
+
+@_njit_cached(parallel=True, fastmath = True)
+def coefs_equicombsparse_numba(atoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,lam,c2r,featsize,nfps,vfps,folded):
     """Coefficients c[i,n,mu] = sum_f folded[n,f] p[atoms[i],mu,f] of the atoms of one species, for one lam.
 
-    p[iat,mu,f] are the lam-SOAP features and folded[n,f] the weights of the features (see salted_prediction.fold_weights).
-    The order (n,mu) is that of the coefficient vector. fastmath without nnan and ninf: a NaN feature gives NaN."""
-    c = np.empty((len(atoms), folded.shape[0], p.shape[1]))
+    p[iat,mu,f] are the features of equicombsparse_numba and folded[n,f] their weights (see
+    salted_prediction.fold_weights). The features of an atom are used as soon as they are known, so they are never
+    stored for all the atoms. The order (n,mu) is that of the coefficient vector."""
+    W, cpm, start, sn1, sn2, scol = _equicomb_tables(nang1, nrad2, w3j, llmax, llvec, lam, c2r, nfps, vfps)
+    c = np.empty((len(atoms), folded.shape[0], 2*lam+1))
     for i in prange(len(atoms)):
-        iat = atoms[i]
-        for n in range(folded.shape[0]):
-            for imu in range(p.shape[1]):
-                s = 0.0
-                for f in range(p.shape[2]):
-                    s += folded[n,f] * p[iat,imu,f]
-                c[i,n,imu] = s
+        p = np.empty((2*lam+1, nfps))
+        _atom_features(p, atoms[i], nang1, nang2, nrad1, nrad2, v1, v2, llmax, llvec, lam, W, cpm, start, sn1, sn2, scol)
+        _project_features(c[i], p, folded)
     return c
+
 
 @njit(parallel=True, fastmath = True)
 def equicomb_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,lam,c2r,featsize):

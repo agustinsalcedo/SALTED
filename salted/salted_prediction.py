@@ -195,6 +195,16 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
         # Compute complex to real transformation matrix for the given lambda value
         c2r = sph_utils.complex_to_real_transformation([2*lam+1])[0]
     
+        if linear:
+
+            # features and coefficients atom by atom, only for the species that have this lambda
+            featsize = nspe1*nspe2*nrad1*nrad2*llmax
+            features = vfps[lam] if sparsify else np.arange(featsize)
+            for spe in species:
+                if lam <= lmax[spe]:
+                    C[(spe,lam)] = sph_utils.coefs_equicombsparse_numba(np.array(atom_idx[spe],int),nang1,nang2,nspe1*nrad1,nspe2*nrad2,v1,v2,wigner3j,llmax,llvec,lam,c2r,featsize,len(features),features,inputs["folded"][(spe,lam)])
+            continue
+
         # Perform symmetry-adapted combination following Eq.S19 of Grisafi et al., PRL 120, 036002 (2018)
         if sparsify:
 
@@ -222,13 +232,6 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
             else:
 
                 p = sph_utils.equicomb_numba(natoms_range,nang1,nang2,nspe1*nrad1,nspe2*nrad2,v1,v2,wigner3j,llmax,llvec,lam,c2r,featsize)
-
-        if linear:
-
-            for spe in species:
-                if lam <= lmax[spe]:
-                    C[(spe,lam)] = sph_utils.project_features(p,np.array(atom_idx[spe],int),inputs["folded"][(spe,lam)])
-            continue
 
         if lam==0: 
 

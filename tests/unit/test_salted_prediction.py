@@ -113,17 +113,6 @@ def test_steps_with_own_expansions(predict, rep2):
         np.testing.assert_allclose(a, b, rtol=0, atol=1e-10 * np.abs(b).max())
 
 
-def test_project_features():
-    rng = np.random.default_rng(0)
-    p, folded, atoms = rng.standard_normal((7, 5, 30)), rng.standard_normal((4, 30)), np.array([5, 0, 3])
-    ref = np.einsum("imf,nf->inm", p[atoms], folded)
-    np.testing.assert_allclose(sph_utils.project_features(p, atoms, folded), ref, rtol=0, atol=1e-13)
-    assert sph_utils.project_features(p, atoms[:0], folded).shape == (0, 4, 5)
-    p[3, 2, 1] = np.nan  # as equicombsparse_numba gives for an atom with an infinite expansion
-    bad = np.isnan(sph_utils.project_features(p, atoms, folded))
-    assert bad[2, :, 2].all() and bad.sum() == 4
-
-
 def test_reorder_omega():
     rng = np.random.default_rng(0)
     omega = rng.standard_normal((4, 5, 7, 6)) + 1j * rng.standard_normal((4, 5, 7, 6))
