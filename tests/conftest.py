@@ -371,7 +371,7 @@ class PipelineWorkspace:
         return fpath
 
     @contextmanager
-    def swap_prediction_inp(self, filename: str, predname: str):
+    def swap_prediction_inp(self, **prediction: str):
         """Temporarily retarget inp.prediction; always restore inp.yaml.
 
         ParseConfig hard-codes ``<cwd>/inp.yaml``, so the modified copy must
@@ -381,7 +381,7 @@ class PipelineWorkspace:
         inp_fpath = self.root / "inp.yaml"
         original = inp_fpath.read_text()
         modified = yaml.safe_load(original)
-        modified.setdefault("prediction", {}).update(filename=filename, predname=predname)
+        modified.setdefault("prediction", {}).update(prediction)
         try:
             inp_fpath.write_text(yaml.safe_dump(modified, sort_keys=False))
             yield

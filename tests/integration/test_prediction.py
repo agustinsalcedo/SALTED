@@ -52,14 +52,16 @@ def valset_prediction(serial_run: PipelineWorkspace) -> Path:
     be passed in; the file itself is swapped and restored around the run.
     """
     xyz_fpath = serial_run.write_prediction_from_validation()
-    with serial_run.swap_prediction_inp(f"./{xyz_fpath.name}", VALSET_PREDNAME):
+    with serial_run.swap_prediction_inp(filename=f"./{xyz_fpath.name}", predname=VALSET_PREDNAME):
         serial_run.run_step("prediction")
     return serial_run.prediction_output_dir(VALSET_PREDNAME)
 
 
+@pytest.mark.parametrize("expansions", ["featomic", "salted"])
 @pytest.mark.parametrize("model_spec", LIVE_API_MODELS, indirect=True)
-def test_prediction_matches_validation(serial_run: PipelineWorkspace, predictor: Predictor):
-    """Live prediction must reproduce the validation step's coefficients."""
+def test_prediction_matches_validation(serial_run: PipelineWorkspace, predictor: Predictor, expansions: str):
+    """Live prediction must reproduce the validation step's coefficients, with
+    featomic's expansions and with SALTED's own (salted.soap, salted.lode)."""
     frames = read(serial_run.root / serial_run.inp["system"]["filename"], ":")
 
     vdir = serial_run.validation_output_dir
@@ -73,9 +75,11 @@ def test_prediction_matches_validation(serial_run: PipelineWorkspace, predictor:
 
     # all validation configurations must match; collect every deviation
     failures = []
-    for fpath in coeff_files:
-        iconf = int(re.fullmatch(r"COEFFS-(\d+)\.dat", fpath.name).group(1)) - 1
-        coefs = predictor(frames[iconf].copy())[0]
+    iconfs = [int(re.fullmatch(r"COEFFS-(\d+)\.dat", f.name).group(1)) - 1 for f in coeff_files]
+    # one inp.yaml for all the structures: salted_prediction keeps its arrays until that file changes
+    with serial_run.swap_prediction_inp(soap=expansions, lode=expansions):
+        predictions = [predictor(frames[iconf].copy())[0] for iconf in iconfs]
+    for iconf, fpath, coefs in zip(iconfs, coeff_files, predictions):
         ref = np.loadtxt(fpath)
         assert coefs.shape == ref.shape
         if not np.allclose(coefs, ref):
@@ -180,7 +184,7 @@ def test_prediction_step_mpi_matches_serial(
     ws = serial_run
     xyz_fpath = ws.write_prediction_from_validation()  # deterministic rewrite
 
-    with ws.swap_prediction_inp(f"./{xyz_fpath.name}", "valmpi"):
+    with ws.swap_prediction_inp(filename=f"./{xyz_fpath.name}", predname="valmpi"):
         ws.run_step("prediction", mpi=workspaces.mpi_cmd)
 
     mdir = ws.prediction_output_dir("valmpi")

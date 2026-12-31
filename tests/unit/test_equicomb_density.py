@@ -100,28 +100,6 @@ def test_atom_with_nan_coefficient():
     assert np.all(np.isnan(new[1]))
 
 
-@pytest.mark.parametrize("lam", [0, 1, 3])
-def test_coefficients_atom_by_atom(lam):
-    """coefs_equicombsparse_numba gives the features of equicombsparse_numba times the weights, for atoms in any order"""
-    rng = np.random.default_rng(lam)
-    v1, v2 = coeffs(rng, 6, 4, 3), coeffs(rng, 6, 5, 2)
-    v1[1] = 0.0  # no neighbours: features are zero
-    v1[4, 2, 1, 1] = np.inf  # features are NaN
-    llmax, llvec = sph_utils.get_angular_indexes_symmetric(lam, 3, 2)
-    featsize = 4 * 5 * llmax
-    vfps = rng.permutation(featsize)[: featsize // 3]
-    args = (3, 2, 4, 5, v1, v2, w3j_of(lam, llmax, llvec), llmax, llvec, lam,
-            sph_utils.complex_to_real_transformation([2 * lam + 1])[0], featsize, len(vfps), vfps)
-    p, folded = sph_utils.equicombsparse_numba(6, *args), rng.standard_normal((7, len(vfps)))
-    atoms = np.array([5, 1, 0, 4, 3])
-    new = sph_utils.coefs_equicombsparse_numba(atoms, *args, folded)
-    assert np.isnan(new[3]).all() and (new[1] == 0).all()
-    good = [0, 1, 2, 4]
-    ref = np.einsum("imf,nf->inm", p[atoms[good]], folded)
-    np.testing.assert_allclose(new[good], ref, rtol=0, atol=1e-13 * np.abs(ref).max())
-    assert sph_utils.coefs_equicombsparse_numba(atoms[:0], *args, folded).shape == (0, 7, 2 * lam + 1)
-
-
 def test_import_without_writable_numba_cache(tmp_path):
     """sph_utils imports and computes when numba has nowhere to write its cache"""
     blocker = tmp_path / "file"

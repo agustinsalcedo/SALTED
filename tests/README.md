@@ -73,6 +73,7 @@ Which `salted.*` modules the integration tests exercise. `+MPI` means the module
 | `validation` | y +MPI | y | y +MPI | y +MPI |
 | `prediction` | y +MPI | y | y +MPI | y +MPI |
 | `init_pred` + `salted_prediction` | y +MPI | y | y +MPI | n (density-only API) |
+| `soap`, `lode` (`prediction.soap`, `prediction.lode`: `salted`) | y `soap` | y `soap` | y | n |
 
 The `n/a` entries follow from the model configuration, not from implementation gaps.
 `salted.minimize_loss` is deliberately not covered.
