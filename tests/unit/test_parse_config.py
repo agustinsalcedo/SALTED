@@ -116,12 +116,13 @@ def test_dfbasis_file_nonexistent_path_raises(tmp_path, monkeypatch):
         ParseConfig().parse_input()
 
 
-def test_prediction_lode_default_and_values(tmp_path, monkeypatch):
+@pytest.mark.parametrize("key", ["lode", "soap"])
+def test_prediction_lode_and_soap_default_and_values(key, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     write_inp(tmp_path, MINIMAL_INP)
-    assert ParseConfig().parse_input().prediction.lode == "featomic"
-    write_inp(tmp_path, dict(MINIMAL_INP, prediction={"lode": "salted"}))
-    assert ParseConfig().parse_input().prediction.lode == "salted"
-    write_inp(tmp_path, dict(MINIMAL_INP, prediction={"lode": "gemm"}))
+    assert ParseConfig().parse_input().prediction.to_dict()[key] == "featomic"
+    write_inp(tmp_path, dict(MINIMAL_INP, prediction={key: "salted"}))
+    assert ParseConfig().parse_input().prediction.to_dict()[key] == "salted"
+    write_inp(tmp_path, dict(MINIMAL_INP, prediction={key: "gemm"}))
     with pytest.raises(Exception):
         ParseConfig().parse_input()

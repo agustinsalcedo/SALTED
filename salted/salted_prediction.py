@@ -10,7 +10,7 @@ from ase.io import read
 from scipy import special
 
 from salted.constants import bohr2angs
-from salted import basis, get_averages, lode, sph_utils
+from salted import basis, get_averages, lode, soap, sph_utils
 from salted.cp2k.utils import compute_charge_and_dipole, scale_grad_coefs, read_local_pseudo
 from salted.sys_utils import ParseConfig, build_featomic_hyper_params, check_MPI_tasks_count, compute_Mcut, distribute_jobs, format_index_ranges
 
@@ -122,6 +122,8 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
 
         # code computing the expansion of each type of descriptor
         get_coeffs = {rep: sph_utils.get_representation_coeffs_atomrange for rep in ("rho","V")}
+        if inp.prediction.soap == "salted":
+            get_coeffs["rho"] = soap.get_representation_coeffs_atomrange
         if inp.prediction.lode == "salted":
             get_coeffs["V"] = lode.get_representation_coeffs_atomrange
 

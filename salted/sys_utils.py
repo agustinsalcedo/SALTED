@@ -861,6 +861,12 @@ class ParseConfig:
                     str,
                     lambda inp, val: val in ("featomic", "salted"),
                 ),  # code computing the LODE expansion in salted_prediction without gradients, see salted/lode.py
+                "soap": (
+                    False,
+                    "featomic",
+                    str,
+                    lambda inp, val: val in ("featomic", "salted"),
+                ),  # code computing the SOAP expansion in salted_prediction without gradients, see salted/soap.py
             },
             "descriptor": {
                 "rep1": rep_template,  # descriptor 1

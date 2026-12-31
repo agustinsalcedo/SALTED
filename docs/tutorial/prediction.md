@@ -18,4 +18,4 @@ Realtime predictions for a single structure can be performed via the `salted.sal
 
 Depending on the specific application, an integer `lcut` value can be set to be smaller than the maximum angular momentum included in the basis set in order to truncate the predicted density coefficients accordingly. Moreover, the logical argument `gradient=True` can be used to enable computing the analytical gradient of the predicted coefficients with respect to atomic positions.
 
-For large periodic cells and LODE descriptors (type `V`), most of the time is spent in the LODE expansion. Setting `inp.prediction.lode: salted` computes it as a matrix product, with the same result up to rounding. It applies to predictions without gradients.
+For large periodic cells and LODE descriptors (type `V`), most of the time is spent in the LODE expansion. Setting `inp.prediction.lode: salted` computes it as a matrix product, with the same result up to rounding. In the same way, `inp.prediction.soap: salted` computes the SOAP expansion (type `rho`) on all the threads. Both apply to predictions without gradients.
