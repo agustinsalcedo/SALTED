@@ -29,8 +29,23 @@ def read_inputs(weights):
     if _inputs.get("stamp") != stamp or _inputs["weights"] is not weights:
         inp = ParseConfig().parse_input()
         _inputs.clear()
-        _inputs.update(stamp=stamp, weights=weights, inp=inp, wigner3j={}, av_coefs=None, pseudo=None)
+        _inputs.update(stamp=stamp, weights=weights, inp=inp, wigner3j={}, av_coefs=None, pseudo=None, folded=None)
     return _inputs
+
+def fold_weights(weights, power_env_sparse, Vmat, species, lmax, nmax):
+    """Weight of every feature in the coefficients of a linear model (zeta = 1), shape (nmax,featsize) for each (spe,l).
+
+    The coefficients are c = psi . w with psi = p . power_env_sparse^T, so c = p . (w . power_env_sparse)^T. The
+    matrix in brackets does not depend on the structure.
+    """
+    folded = {}
+    isize = 0
+    for spe in species:
+        for l in range(lmax[spe]+1):
+            shape = (nmax[(spe,l)],Vmat[(l,spe)].shape[1])
+            folded[(spe,l)] = np.dot(weights[isize:isize+shape[0]*shape[1]].reshape(shape),power_env_sparse[(l,spe)])
+            isize += shape[0]*shape[1]
+    return folded
 
 def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_integrals,dipole_integrals,comm,size,rank,lcut,gradient,structure):
 
@@ -102,6 +117,12 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
            atom_idx[spe].append(iat)
            natom_dict[spe] += 1
 
+    # density coefficients of the atoms of this task, shape (natom_dict[spe],nmax[(spe,l)],2*l+1) for each (spe,l)
+    C = {}
+    # linear model without gradients: computed directly from the features of each lambda
+    linear = zeta==1 and not gradient
+    if linear and inputs["folded"] is None:
+        inputs["folded"] = fold_weights(weights,power_env_sparse,Vmat,species,lmax,nmax)
 
     if gradient:
     
@@ -192,6 +213,13 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
 
                 p = sph_utils.equicomb_numba(natoms_range,nang1,nang2,nspe1*nrad1,nspe2*nrad2,v1,v2,wigner3j,llmax,llvec,lam,c2r,featsize)
 
+        if linear:
+
+            for spe in species:
+                if lam <= lmax[spe]:
+                    C[(spe,lam)] = sph_utils.project_features(p,np.array(atom_idx[spe],int),inputs["folded"][(spe,lam)])
+            continue
+
         if lam==0: 
 
             pvec[lam] = p.reshape(natoms_range,featsize)
@@ -216,6 +244,9 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
     if gradient: grad_psi_nm = {}
 
     for spe in species:
+
+        if linear:  # C is already known
+            break
 
         Mcut = compute_Mcut(inp.gpr.Mcut, Mspe[spe], lmax[spe])
 
@@ -275,17 +306,20 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
                 Tsize += 2*l+1
     
     # compute predictions per channel
-    C = {}
     if gradient: grad_C = {}
     ispe = {}
     isize = 0
     for spe in species:
         ispe[spe] = 0
         for l in range(lmax[spe]+1):
+            if linear:  # C is already known
+                break
+            if l <= lcut:
+                C[(spe,l)] = np.empty((natom_dict[spe],nmax[(spe,l)],2*l+1))
             for n in range(nmax[(spe,l)]):
                 psi_cols = Vmat[(l,spe)].shape[1]
                 if l <= lcut:
-                    C[(spe,l,n)] = np.dot(psi_nm[(spe,l)],weights[isize:isize+psi_cols])
+                    C[(spe,l)][:,n,:] = np.dot(psi_nm[(spe,l)],weights[isize:isize+psi_cols]).reshape(natom_dict[spe],2*l+1)
                     if gradient:
                         grad_C[(spe,l,n)] = np.dot(grad_psi_nm[(spe,l)],weights[isize:isize+psi_cols])
                 isize += psi_cols
@@ -304,7 +338,7 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
             i=0
             for l in range(min(lmax[spe],lcut)+1):
                 for n in range(nmax[(spe,l)]):
-                    pred_coefs[itot+i:itot+i+2*l+1] = C[(spe,l,n)][ispe[spe]*(2*l+1):ispe[spe]*(2*l+1)+2*l+1]
+                    pred_coefs[itot+i:itot+i+2*l+1] = C[(spe,l)][ispe[spe],n]
                     if average and l==0:
                         Av_coeffs[itot+i:itot+i+2*l+1] = av_coefs[spe][n]
                     i += 2*l+1

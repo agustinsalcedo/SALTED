@@ -816,6 +816,23 @@ def equicombsparse_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,la
                     p[iat,lam-mu,scol[k]] = (cpm[lam-mu] * s).real * normfact
     return p
 
+@_njit_cached(parallel=True, fastmath={"reassoc","contract","arcp","nsz"})
+def project_features(p, atoms, folded):
+    """Coefficients c[i,n,mu] = sum_f folded[n,f] p[atoms[i],mu,f] of the atoms of one species, for one lam.
+
+    p[iat,mu,f] are the lam-SOAP features and folded[n,f] the weights of the features (see salted_prediction.fold_weights).
+    The order (n,mu) is that of the coefficient vector. fastmath without nnan and ninf: a NaN feature gives NaN."""
+    c = np.empty((len(atoms), folded.shape[0], p.shape[1]))
+    for i in prange(len(atoms)):
+        iat = atoms[i]
+        for n in range(folded.shape[0]):
+            for imu in range(p.shape[1]):
+                s = 0.0
+                for f in range(p.shape[2]):
+                    s += folded[n,f] * p[iat,imu,f]
+                c[i,n,imu] = s
+    return c
+
 @njit(parallel=True, fastmath = True)
 def equicomb_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,lam,c2r,featsize):
     p = np.zeros((natoms, 2*lam+1, featsize), dtype=np.float64)
