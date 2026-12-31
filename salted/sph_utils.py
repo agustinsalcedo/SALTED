@@ -724,29 +724,9 @@ def _norm2_direct(W, cpm, llvec, lam, v1, v2, iat, nrad1, nrad2):
     return inner
 
 
-@_njit_cached(parallel=True, fastmath = True)
-def equicombsparse_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,lam,c2r,featsize,nfps,vfps):
-    """The nfps features vfps of each atom's lam-SOAP vector, normalised over
-    all featsize = nrad1*nrad2*llmax features.  Only the nfps features are built.
-    An atom whose features are all zero gets zero features; an atom with a NaN
-    or inf coefficient gets NaN features.
-
-    Requires v1 and v2 from real densities, v[n, l, -m] = (-1)^m conj(v[n, l, m]),
-    llvec from get_angular_indexes_symmetric (l1 + l2 + lam even), w3j as written
-    by salted/wigner.py, and c2r from complex_to_real_transformation.
-
-    Feature ifeat = (n1*nrad2 + n2)*llmax + il is q = Re(c2r @ pc) with
-    pc[mu] = sum_m1 w3j * v1[n1, l1, m1] * conj(v2[n2, l2, m1 - mu]).
-    Then w3j[-mu, -m1] = w3j[mu, m1] and pc[-mu] = (-1)^mu conj(pc[mu]): only
-    mu >= 0 is computed.  Row mu of c2r has entries in columns mu and -mu only,
-    so q[mu] and q[-mu] are the real parts of two complex multiples of pc[|mu|].
-    c2r @ pc is real and sum_mu q_mu^2 = |pc|^2 (c2r is unitary); summed over
-    n1, n2 that factors into the per-l density matrices of _density_matrix.
-    Where that sum cancels to a small fraction of its terms (features that
-    nearly vanish by site symmetry), the norm is summed feature by feature.
-
-    The m loops index with i0+t, j0+t (i0, j0, t >= 0), so each loop reads
-    contiguous memory."""
+@_njit_cached(fastmath = True)
+def _equicomb_tables(nang1, nrad2, w3j, llmax, llvec, lam, c2r, nfps, vfps):
+    """What _atom_features needs besides the expansions, the same for all atoms"""
     nmu = 2*lam+1
     # W[il, mu, im1]: w3j of mu >= 0 in the order the per-feature loop reads it
     W = np.zeros((llmax, lam+1, 2*nang1+1))
@@ -782,53 +762,85 @@ def equicombsparse_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,la
         sn1[k] = vfps[n] // (llmax * nrad2)
         sn2[k] = (vfps[n] // llmax) % nrad2
         scol[k] = n
+    return W, cpm, start, sn1, sn2, scol
 
-    p = np.zeros((natoms, nmu, nfps), dtype=np.float64)
-    for iat in prange(natoms):
-        A1 = _density_matrix(v1, iat, nang1, nrad1)
-        # v2 is a copy of v1 when rep1 == rep2
-        if nang1 == nang2 and nrad1 == nrad2 and _same_atom(v1, v2, iat):
-            A2 = A1
-        else:
-            A2 = _density_matrix(v2, iat, nang2, nrad2)
-        inner, bound = _norm2(W, llvec, lam, A1, A2)
-        # bound sums |v|^2 over every coefficient the features read
-        if not _finite(bound):
-            p[iat,:,:] = np.nan
-            continue
-        # the terms of the density-matrix sum are of size bound; where they cancel
-        # to a small fraction of it, sum the features directly
-        if inner < 1e-3 * bound:
-            inner = _norm2_direct(W, cpm, llvec, lam, v1, v2, iat, nrad1, nrad2)
-        normfact = 1 / np.sqrt(inner) if inner > 0.0 else 0.0
-        for il in range(llmax):
-            l1, l2 = llvec[il,0], llvec[il,1]
-            # mu = 0: the terms m1 and -m1 are complex conjugates and the m1 = 0 term
-            # is real, so pc[0] = 2 Re(sum over m1 < 0) + the m1 = 0 term
-            i0 = max(0, l1-l2)
-            j0 = max(0, l2-l1)
-            cnt = min(l1, l2)
+
+@_njit_cached(fastmath = True)
+def _atom_features(p, iat, nang1, nang2, nrad1, nrad2, v1, v2, llmax, llvec, lam, W, cpm, start, sn1, sn2, scol):
+    """Fill p[mu,f], the features of atom iat, as described in equicombsparse_numba"""
+    A1 = _density_matrix(v1, iat, nang1, nrad1)
+    # v2 is a copy of v1 when rep1 == rep2
+    if nang1 == nang2 and nrad1 == nrad2 and _same_atom(v1, v2, iat):
+        A2 = A1
+    else:
+        A2 = _density_matrix(v2, iat, nang2, nrad2)
+    inner, bound = _norm2(W, llvec, lam, A1, A2)
+    # bound sums |v|^2 over every coefficient the features read
+    if not _finite(bound):
+        p[:,:] = np.nan
+        return
+    # the terms of the density-matrix sum are of size bound; where they cancel
+    # to a small fraction of it, sum the features directly
+    if inner < 1e-3 * bound:
+        inner = _norm2_direct(W, cpm, llvec, lam, v1, v2, iat, nrad1, nrad2)
+    normfact = 1 / np.sqrt(inner) if inner > 0.0 else 0.0
+    for il in range(llmax):
+        l1, l2 = llvec[il,0], llvec[il,1]
+        # mu = 0: the terms m1 and -m1 are complex conjugates and the m1 = 0 term
+        # is real, so pc[0] = 2 Re(sum over m1 < 0) + the m1 = 0 term
+        i0 = max(0, l1-l2)
+        j0 = max(0, l2-l1)
+        cnt = min(l1, l2)
+        for k in range(start[il], start[il+1]):
+            n1 = sn1[k]
+            n2 = sn2[k]
+            x = 0.0
+            for t in range(cnt):
+                x += W[il,0,i0+t] * (v1[iat,n1,l1,i0+t] * np.conj(v2[iat,n2,l2,j0+t])).real
+            x = 2*x + W[il,0,l1] * v1[iat,n1,l1,l1].real * v2[iat,n2,l2,l2].real
+            p[lam,scol[k]] = cpm[lam].real * x * normfact
+        for mu in range(1, lam+1):
+            # im1 = i0+t pairs with im2 = j0+t (m2 = m1-mu), t = 0..cnt-1
+            i0 = max(0, l1+mu-l2)
+            j0 = max(0, l2-l1-mu)
+            cnt = min(2*l1-i0, 2*l2-j0)+1
             for k in range(start[il], start[il+1]):
                 n1 = sn1[k]
                 n2 = sn2[k]
-                x = 0.0
+                s = 0j
                 for t in range(cnt):
-                    x += W[il,0,i0+t] * (v1[iat,n1,l1,i0+t] * np.conj(v2[iat,n2,l2,j0+t])).real
-                x = 2*x + W[il,0,l1] * v1[iat,n1,l1,l1].real * v2[iat,n2,l2,l2].real
-                p[iat,lam,scol[k]] = cpm[lam].real * x * normfact
-            for mu in range(1, lam+1):
-                # im1 = i0+t pairs with im2 = j0+t (m2 = m1-mu), t = 0..cnt-1
-                i0 = max(0, l1+mu-l2)
-                j0 = max(0, l2-l1-mu)
-                cnt = min(2*l1-i0, 2*l2-j0)+1
-                for k in range(start[il], start[il+1]):
-                    n1 = sn1[k]
-                    n2 = sn2[k]
-                    s = 0j
-                    for t in range(cnt):
-                        s += W[il,mu,i0+t] * v1[iat,n1,l1,i0+t] * np.conj(v2[iat,n2,l2,j0+t])
-                    p[iat,lam+mu,scol[k]] = (cpm[lam+mu] * s).real * normfact
-                    p[iat,lam-mu,scol[k]] = (cpm[lam-mu] * s).real * normfact
+                    s += W[il,mu,i0+t] * v1[iat,n1,l1,i0+t] * np.conj(v2[iat,n2,l2,j0+t])
+                p[lam+mu,scol[k]] = (cpm[lam+mu] * s).real * normfact
+                p[lam-mu,scol[k]] = (cpm[lam-mu] * s).real * normfact
+
+
+@_njit_cached(parallel=True, fastmath = True)
+def equicombsparse_numba(natoms,nang1,nang2,nrad1,nrad2,v1,v2,w3j,llmax,llvec,lam,c2r,featsize,nfps,vfps):
+    """The nfps features vfps of each atom's lam-SOAP vector, normalised over
+    all featsize = nrad1*nrad2*llmax features.  Only the nfps features are built.
+    An atom whose features are all zero gets zero features; an atom with a NaN
+    or inf coefficient gets NaN features.
+
+    Requires v1 and v2 from real densities, v[n, l, -m] = (-1)^m conj(v[n, l, m]),
+    llvec from get_angular_indexes_symmetric (l1 + l2 + lam even), w3j as written
+    by salted/wigner.py, and c2r from complex_to_real_transformation.
+
+    Feature ifeat = (n1*nrad2 + n2)*llmax + il is q = Re(c2r @ pc) with
+    pc[mu] = sum_m1 w3j * v1[n1, l1, m1] * conj(v2[n2, l2, m1 - mu]).
+    Then w3j[-mu, -m1] = w3j[mu, m1] and pc[-mu] = (-1)^mu conj(pc[mu]): only
+    mu >= 0 is computed.  Row mu of c2r has entries in columns mu and -mu only,
+    so q[mu] and q[-mu] are the real parts of two complex multiples of pc[|mu|].
+    c2r @ pc is real and sum_mu q_mu^2 = |pc|^2 (c2r is unitary); summed over
+    n1, n2 that factors into the per-l density matrices of _density_matrix.
+    Where that sum cancels to a small fraction of its terms (features that
+    nearly vanish by site symmetry), the norm is summed feature by feature.
+
+    The m loops index with i0+t, j0+t (i0, j0, t >= 0), so each loop reads
+    contiguous memory."""
+    W, cpm, start, sn1, sn2, scol = _equicomb_tables(nang1, nrad2, w3j, llmax, llvec, lam, c2r, nfps, vfps)
+    p = np.zeros((natoms, 2*lam+1, nfps), dtype=np.float64)
+    for iat in prange(natoms):
+        _atom_features(p[iat], iat, nang1, nang2, nrad1, nrad2, v1, v2, llmax, llvec, lam, W, cpm, start, sn1, sn2, scol)
     return p
 
 @_njit_cached(parallel=True, fastmath={"reassoc","contract","arcp","nsz"})
