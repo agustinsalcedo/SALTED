@@ -12,7 +12,7 @@ from scipy import special
 from salted.constants import bohr2angs
 from salted import basis, get_averages, lode, soap, sph_utils
 from salted.cp2k.utils import compute_charge_and_dipole, scale_grad_coefs, read_local_pseudo
-from salted.sys_utils import ParseConfig, build_featomic_hyper_params, check_MPI_tasks_count, compute_Mcut, distribute_jobs, format_index_ranges
+from salted.sys_utils import ParseConfig, build_featomic_hyper_params, check_MPI_tasks_count, compute_Mcut, distribute_jobs, first_coefficients, format_index_ranges
 
 # What build() reads from files, kept between calls because build() runs at every MD step (see read_inputs)
 _inputs = {}
@@ -298,19 +298,16 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
             inputs["av_coefs"] = get_averages.load(inp)
         av_coefs = inputs["av_coefs"]
     
-    Tsize = 0
-    for iat in range(natoms):
-        spe = atomic_symbols[iat]
-        for l in range(min(lmax[spe],lcut)+1):
-            for n in range(nmax[(spe,l)]):
-                Tsize += 2*l+1
+    # position of the first coefficient of every atom, and total number of coefficients
+    lcuts = {}
+    for spe in species:
+        lcuts[spe] = min(lcut,lmax[spe])
+    first, Tsize = first_coefficients(atomic_symbols,lcuts,nmax)
     
     # compute predictions per channel
     if gradient: grad_C = {}
-    ispe = {}
     isize = 0
     for spe in species:
-        ispe[spe] = 0
         for l in range(lmax[spe]+1):
             if linear:  # C is already known
                 break
@@ -324,28 +321,18 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
                         grad_C[(spe,l,n)] = np.dot(grad_psi_nm[(spe,l)],weights[isize:isize+psi_cols])
                 isize += psi_cols
     
-    # init averages array if asked
-    if average:
-        Av_coeffs = np.zeros(Tsize)
-
-    # fill vector of predictions
+    # fill vector of predictions with the coefficients of the atoms of this task
     atoms_range_set = set(atoms_range)
-    itot = 0
     pred_coefs = np.zeros(Tsize)
-    for iat in range(natoms):
-        spe = atomic_symbols[iat]
-        if iat in atoms_range_set:
-            i=0
-            for l in range(min(lmax[spe],lcut)+1):
-                for n in range(nmax[(spe,l)]):
-                    pred_coefs[itot+i:itot+i+2*l+1] = C[(spe,l)][ispe[spe],n]
-                    if average and l==0:
-                        Av_coeffs[itot+i:itot+i+2*l+1] = av_coefs[spe][n]
-                    i += 2*l+1
-            ispe[spe] += 1
-        for l in range(min(lmax[spe],lcut)+1):
-            for n in range(nmax[(spe,l)]):
-                itot += 2*l+1
+    for spe in species:
+        i = first[atoms_range[np.array(atom_idx[spe],int)]]
+        for l in range(lcuts[spe]+1):
+            # add back spherical averages if required
+            if average and l==0:
+                C[(spe,l)] += av_coefs[spe][:,None]
+            ncoefs = nmax[(spe,l)]*(2*l+1)
+            pred_coefs[i[:,None]+np.arange(ncoefs)] = C[(spe,l)].reshape(len(i),ncoefs)
+            i = i + ncoefs
     
     if gradient:
 
@@ -368,10 +355,6 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
                     itot += (2*l+1)
 
 
-    # add back spherical averages if required
-    if average:
-        pred_coefs += Av_coeffs
-    
     #print("pred time:", time.time()-predstart,flush=True)
     if inp.salted.verbose and rank==0:
         print(f"Total prediction time = {(time.time() - start_time):.2f} s", flush=True)
@@ -382,10 +365,6 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
             bdir = osp.join(inp.salted.saltedpath,"basis")
             inputs["pseudo"] = read_local_pseudo(species, bdir)
         pseudocharge, rloc = inputs["pseudo"]
-
-        lcuts = {}
-        for spe in species:
-            lcuts[spe] = min(lcut,lmax[spe])
 
         charge, dipole = compute_charge_and_dipole(pseudocharge,natoms,atoms_range_set,atomic_symbols,atomic_coords,lcuts,nmax,species,charge_integrals,dipole_integrals,pred_coefs,average,parallel,comm)
         
