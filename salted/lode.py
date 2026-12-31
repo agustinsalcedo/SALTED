@@ -401,6 +401,17 @@ def project(omega, phase1, phase2, phase3, gvec, nmax, sf, table_even, table_odd
             offset[l%2] += (2*l+1)*nrad
 
 
+@_njit_cached(parallel=True)
+def cos_sin(x, n):
+    """cos(2pi g x_j) and sin(2pi g x_j) of every atom j for g = 0 ... n, shape (natoms,n+1) each"""
+    cos, sin = np.empty((len(x),n+1)), np.empty((len(x),n+1))
+    for j in prange(len(x)):
+        for g in range(n+1):
+            phase = 2*np.pi*x[j]*g
+            cos[j,g], sin[j,g] = math.cos(phase), math.sin(phase)
+    return cos, sin
+
+
 @_njit_cached(parallel=True, fastmath=True)
 def mirror_structure_factors(cos1, sin1, cos2, sin2, cos3, sin3, runs, channel, nspe, edges):
     """Counterpart of structure_factors for a rectangular cell, shape (nspe,8,nk).
@@ -550,7 +561,7 @@ def get_representation_coeffs_atomrange(
     # exp(ik.r) of every atom is the product of three factors, one per reciprocal vector
     if is_rectangular(cell):
         runs, nmax, tables, place = table
-        phases = [func(2*np.pi*frac[:,i:i+1]*np.arange(nmax[i]+1)) for i in range(3) for func in (np.cos,np.sin)]
+        phases = [phase for i in range(3) for phase in cos_sin(frac[:,i],nmax[i])]
         runs_per_block = math.ceil(SF_BLOCK*len(runs)/runs[-1,1])
         sf = mirror_structure_factors(*phases,runs,channel,nspe,_edges(len(runs),runs_per_block))
         mirror_project(omega,*phases,runs,sf,tables,place,r2c,nrad,centres,_edges(natoms_range,CENTRE_BLOCK))
