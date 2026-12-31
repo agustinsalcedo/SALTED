@@ -103,3 +103,11 @@ def test_project_features():
     p[3, 2, 1] = np.nan  # as equicombsparse_numba gives for an atom with an infinite expansion
     bad = np.isnan(sph_utils.project_features(p, atoms, folded))
     assert bad[2, :, 2].all() and bad.sum() == 4
+
+
+def test_reorder_omega():
+    rng = np.random.default_rng(0)
+    omega = rng.standard_normal((4, 5, 7, 6)) + 1j * rng.standard_normal((4, 5, 7, 6))
+    new = sph_utils.reorder_omega(omega)
+    np.testing.assert_array_equal(new, np.transpose(omega, (1, 3, 0, 2)))
+    assert new.flags.c_contiguous

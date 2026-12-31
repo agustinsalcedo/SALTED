@@ -595,6 +595,21 @@ def _njit_cached(**options):
     return decorate
 
 
+@_njit_cached(parallel=True)
+def reorder_omega(omega):
+    """Copy of the expansion omega[l,iat,m,n] with the order [iat,n,l,m] used by equicombsparse_numba.
+
+    Written in parallel, atom by atom, which also spreads its memory over the node as equicombsparse_numba reads it."""
+    nl, natoms, nm, nrad = omega.shape
+    v = np.empty((natoms, nrad, nl, nm), omega.dtype)
+    for iat in prange(natoms):
+        for l in range(nl):
+            for m in range(nm):
+                for n in range(nrad):
+                    v[iat,n,l,m] = omega[l,iat,m,n]
+    return v
+
+
 @_njit_cached(fastmath = True)
 def _density_matrix(v, iat, nang, nrad):
     """Lower triangle (m >= m') of A[l, m, m'] = sum_n v[n, l, m] conj(v[n, l, m'])

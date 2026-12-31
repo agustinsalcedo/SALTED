@@ -156,8 +156,8 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
             omega2 = get_coeffs[rep2](
                 structure, rep2, HP2, rank, neighspe2, species, nang2, nrad2, atomic_global_idx[atoms_range])
    
-    v1 = np.transpose(omega1,(1,3,0,2)).copy()
-    v2 = np.transpose(omega2,(1,3,0,2)).copy()
+    v1 = sph_utils.reorder_omega(omega1)
+    v2 = v1 if omega2 is omega1 else sph_utils.reorder_omega(omega2)
         
  
     #print("Time get rep coeffs", str(time.time()-time_omega))
