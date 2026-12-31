@@ -375,6 +375,7 @@ def project(omega, phase1, phase2, phase3, gvec, nmax, sf, table_even, table_odd
         for l in range(nang+1):
             out = out_even if l%2 == 0 else out_odd
             for i in range(i0,i1):
+                omega[l,i] = 0
                 for m in range(2*l+1):
                     for mr in range(2*l+1):
                         x = r2c[l,m,mr]
@@ -474,6 +475,7 @@ def mirror_project(omega, cos1, sin1, cos2, sin2, cos3, sin3, runs, sf, tables, 
 
         for l in range(nang+1):
             for i in range(i0,i1):
+                omega[l,i] = 0
                 for m in range(2*l+1):
                     for mr in range(2*l+1):
                         x = r2c[l,m,mr]
@@ -488,12 +490,14 @@ def mirror_project(omega, cos1, sin1, cos2, sin2, cos3, sin3, runs, sf, tables, 
 def get_representation_coeffs_atomrange(
     structure: Atoms, rep: str, hyper_params: dict,
     rank: int, neighspe: list[str], species: list[str],
-    nang: int, nrad: int, atoms_range: np.ndarray,
+    nang: int, nrad: int, atoms_range: np.ndarray, out: np.ndarray | None = None,
 ) -> np.ndarray:
     """LODE expansion around the atoms in atoms_range.
 
     Same arguments and output as sph_utils.get_representation_coeffs_atomrange for rep="V". rank and species are
     not used. Atoms outside atoms_range and species that are only in neighspe contribute as neighbours.
+    out: array returned by an earlier call. If it has the right shape it is overwritten and returned, which saves
+    setting up the memory of a new one.
     """
     if rep != "V":
         raise ValueError(f"salted.lode computes representation 'V' only, not {rep!r}")
@@ -519,7 +523,8 @@ def get_representation_coeffs_atomrange(
     r2c = np.zeros((nang+1,2*nang+1,2*nang+1),complex)
     for l in range(nang+1):
         r2c[l,:2*l+1,:2*l+1] = np.conj(complex_to_real_transformation([2*l+1])[0].T)
-    omega = np.zeros((nang+1,natoms_range,2*nang+1,nspe*nrad),complex)
+    shape = (nang+1,natoms_range,2*nang+1,nspe*nrad)
+    omega = out if out is not None and out.shape == shape else np.empty(shape,complex)
 
     # exp(ik.r) of every atom is the product of three factors, one per reciprocal vector
     if is_rectangular(cell):

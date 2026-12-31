@@ -29,8 +29,25 @@ def read_inputs(weights):
     if _inputs.get("stamp") != stamp or _inputs["weights"] is not weights:
         inp = ParseConfig().parse_input()
         _inputs.clear()
-        _inputs.update(stamp=stamp, weights=weights, inp=inp, wigner3j={}, av_coefs=None, pseudo=None, folded=None)
+        _inputs.update(stamp=stamp, weights=weights, inp=inp, wigner3j={}, av_coefs=None, pseudo=None, folded=None,
+                       omega={})
     return _inputs
+
+def get_expansion(inputs, irep, structure, rep, *args):
+    """Expansion of descriptor irep (1 or 2) by featomic or by SALTED's own code, as chosen in inp.prediction.
+
+    SALTED's own code writes into the array of the last call, kept in inputs["omega"]: setting up the memory of a new
+    one at every step takes longer than the SOAP expansion itself.
+    """
+    prediction = inputs["inp"].prediction
+    if rep == "rho" and prediction.soap == "salted":
+        get_coeffs = soap.get_representation_coeffs_atomrange
+    elif rep == "V" and prediction.lode == "salted":
+        get_coeffs = lode.get_representation_coeffs_atomrange
+    else:
+        return sph_utils.get_representation_coeffs_atomrange(structure, rep, *args)
+    inputs["omega"][irep] = get_coeffs(structure, rep, *args, out=inputs["omega"].get(irep))
+    return inputs["omega"][irep]
 
 def fold_weights(weights, power_env_sparse, Vmat, species, lmax, nmax):
     """Weight of every feature in the coefficients of a linear model (zeta = 1), shape (nmax,featsize) for each (spe,l).
@@ -141,20 +158,13 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
    
     else: 
 
-        # code computing the expansion of each type of descriptor
-        get_coeffs = {rep: sph_utils.get_representation_coeffs_atomrange for rep in ("rho","V")}
-        if inp.prediction.soap == "salted":
-            get_coeffs["rho"] = soap.get_representation_coeffs_atomrange
-        if inp.prediction.lode == "salted":
-            get_coeffs["V"] = lode.get_representation_coeffs_atomrange
-
-        omega1 = get_coeffs[rep1](
-            structure, rep1, HP1, rank, neighspe1, species, nang1, nrad1, atomic_global_idx[atoms_range])
+        omega1 = get_expansion(
+            inputs, 1, structure, rep1, HP1, rank, neighspe1, species, nang1, nrad1, atomic_global_idx[atoms_range])
         if sph_utils.reps_equivalent(rep1, neighspe1, HP1, rep2, neighspe2, HP2):
             omega2 = omega1
         else:
-            omega2 = get_coeffs[rep2](
-                structure, rep2, HP2, rank, neighspe2, species, nang2, nrad2, atomic_global_idx[atoms_range])
+            omega2 = get_expansion(
+                inputs, 2, structure, rep2, HP2, rank, neighspe2, species, nang2, nrad2, atomic_global_idx[atoms_range])
    
     v1 = sph_utils.reorder_omega(omega1)
     v2 = v1 if omega2 is omega1 else sph_utils.reorder_omega(omega2)

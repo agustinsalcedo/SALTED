@@ -203,6 +203,7 @@ def expand(omega, centres, positions, box, sorted_positions, sorted_channel, fir
                             x, y, z = x/r, y/r, z/r
                         add_pair(out[sorted_channel[j]],x,y,z,r,rcut,smooth,table,start,up,down,radial,Y)
 
+        omega[:,i] = 0
         for l in range(nang+1):
             for m in range(2*l+1):
                 for mr in range(2*l+1):
@@ -260,12 +261,14 @@ def sort_into_boxes(structure, rcut):
 def get_representation_coeffs_atomrange(
     structure: Atoms, rep: str, hyper_params: dict,
     rank: int, neighspe: list[str], species: list[str],
-    nang: int, nrad: int, atoms_range: np.ndarray,
+    nang: int, nrad: int, atoms_range: np.ndarray, out: np.ndarray | None = None,
 ) -> np.ndarray:
     """SOAP expansion around the atoms in atoms_range.
 
     Same arguments and output as sph_utils.get_representation_coeffs_atomrange for rep="rho". rank and species are
     not used. Atoms outside atoms_range and species that are only in neighspe contribute as neighbours.
+    out: array returned by an earlier call. If it has the right shape it is overwritten and returned, which saves
+    setting up the memory of a new one.
     """
     if rep != "rho":
         raise ValueError(f"salted.soap computes representation 'rho' only, not {rep!r}")
@@ -286,7 +289,8 @@ def get_representation_coeffs_atomrange(
     r2c = np.zeros((nang+1,2*nang+1,2*nang+1),complex)
     for l in range(nang+1):
         r2c[l,:2*l+1,:2*l+1] = np.conj(complex_to_real_transformation([2*l+1])[0].T)
-    omega = np.zeros((nang+1,len(atoms_range),2*nang+1,len(neighspe)*nrad),complex)
+    shape = (nang+1,len(atoms_range),2*nang+1,len(neighspe)*nrad)
+    omega = out if out is not None and out.shape == shape else np.empty(shape,complex)
     expand(omega,np.asarray(atoms_range,int),positions,box,positions[order],channel[order],first,nbox,nsearch,
            np.ascontiguousarray(cell),bool(np.all(structure.pbc)),float(rcut),float(smooth),table,
            *harmonics_recursion(nang),r2c)

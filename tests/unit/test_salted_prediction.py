@@ -26,7 +26,9 @@ def structure():
 
 @pytest.fixture
 def predict(tmp_path, monkeypatch):
-    """Returns predict(gradient=False, zeta=1.0, ncut=20, ...) -> output of salted_prediction.build"""
+    """Returns predict(gradient=False, zeta=1.0, ncut=20, ...) -> output of salted_prediction.build
+
+    rep2: other settings of the second descriptor, prediction: section of that name in inp.yaml"""
     monkeypatch.chdir(tmp_path)
     rng = np.random.default_rng(1)
     for d in ("wigners", "basis", "coefficients/averages"):
@@ -41,7 +43,7 @@ def predict(tmp_path, monkeypatch):
     charge_integrals = {(spe, l, n): 1.0 + rng.random() for spe, l in NMAX for n in range(NMAX[spe, l])}
     dipole_integrals = {key: 1.0 + rng.random() for key in charge_integrals}
 
-    def run(gradient=False, zeta=1.0, ncut=20, average=True, qmcode="cp2k", lcut=3, seed=2):
+    def run(gradient=False, zeta=1.0, ncut=20, average=True, qmcode="cp2k", lcut=3, seed=2, atoms=None, rep2={}, **prediction):
         rng = np.random.default_rng(seed)
         rep = {"rcut": 4.0, "nrad": NRAD, "nang": NANG, "neighspe": ["O", "H"]}
         periodic = {"periodic": "3D", "dfmetric": "coulomb"} if qmcode == "cp2k" else {}
@@ -49,9 +51,10 @@ def predict(tmp_path, monkeypatch):
             "salted": {"saltedname": "test", "saltedpath": "./", "verbose": False},
             "system": {"filename": "./geoms.xyz", "species": list(LMAX), "average": average, "average_scope": "all"},
             "qm": {"path2qm": "./", "qmcode": qmcode, "dfbasis": "random", **periodic},
-            "descriptor": {"rep1": {"type": "rho", "sig": 0.5, **rep}, "rep2": {"type": "V", "sig": 1.0, **rep},
+            "descriptor": {"rep1": {"type": "rho", "sig": 0.5, **rep}, "rep2": {"type": "V", "sig": 1.0, **rep, **rep2},
                            "sparsify": {"ncut": ncut}},
             "gpr": {"z": zeta, "Menv": 5, "Ntrain": 1},
+            **({"prediction": prediction} if prediction else {}),
         }
         (tmp_path / "inp.yaml").write_text(yaml.safe_dump(inp))
         Mspe, Vmat, power_env_sparse, vfps, nweights = {"O": 4, "H": 3}, {}, {}, {}, 0
@@ -68,7 +71,7 @@ def predict(tmp_path, monkeypatch):
                     nweights += NMAX[spe, lam] * ncol
         return salted_prediction.build(LMAX, NMAX, max(LMAX.values()), rng.standard_normal(nweights), power_env_sparse,
                                        Mspe, Vmat, vfps, charge_integrals, dipole_integrals, None, 1, 0, lcut, gradient,
-                                       structure())
+                                       structure() if atoms is None else atoms)
 
     return run
 
@@ -92,6 +95,22 @@ def test_another_model_in_the_same_process(predict):
     first, second = predict(seed=2)[0], predict(seed=3)[0]
     assert np.abs(first - second).max() > 1e-3
     np.testing.assert_array_equal(predict(seed=2)[0], first)
+
+
+@pytest.mark.parametrize("rep2", [{}, {"type": "rho", "sig": 0.8}])
+def test_steps_with_own_expansions(predict, rep2):
+    """salted.soap and salted.lode write into arrays kept between the calls: every step of a trajectory must give the
+    coefficients of featomic's expansions, also after a change of the number of atoms, and with two SOAP descriptors"""
+    frames = [structure() for i in range(4)]
+    for i, atoms in enumerate(frames):
+        atoms.rattle(0.2, seed=i)
+    del frames[2][:4]
+    ref = [predict(atoms=atoms.copy(), rep2=rep2)[0] for atoms in frames]
+    new = [predict(atoms=atoms.copy(), rep2=rep2, soap="salted", lode="salted")[0] for atoms in frames]
+    assert len(salted_prediction._inputs["omega"]) == 2  # they were kept, one for each descriptor
+    assert np.abs(ref[0] - ref[1]).max() > 1e-3
+    for a, b in zip(new, ref):
+        np.testing.assert_allclose(a, b, rtol=0, atol=1e-10 * np.abs(b).max())
 
 
 def test_project_features():

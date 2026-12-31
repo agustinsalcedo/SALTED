@@ -117,6 +117,22 @@ def test_table_follows_cell_and_settings():
     assert_same(*expansions(atoms, range(len(atoms)), sig=1.5))
 
 
+def test_output_array():
+    """an array of an earlier call is overwritten if its shape fits, whatever it contains, and left alone if not"""
+    class rep:
+        type, rcut, sig, nrad, nang = "V", 4.0, 1.0, 6, 6
+    for cell in ("triclinic", "rectangular"):
+        atoms = structure(cell)
+        args = (atoms, "V", build_featomic_hyper_params(rep), 0, SPECIES, SPECIES, 6, 6)
+        ref = lode.get_representation_coeffs_atomrange(*args, np.arange(30))
+        out = np.full_like(ref, np.nan)
+        assert lode.get_representation_coeffs_atomrange(*args, np.arange(30), out=out) is out
+        np.testing.assert_array_equal(out, ref)
+        part = lode.get_representation_coeffs_atomrange(*args, np.arange(12), out=out)
+        assert part.shape[1] == 12 and not np.shares_memory(part, out)
+        np.testing.assert_array_equal(out, ref)
+
+
 def test_refuses_what_it_cannot_do():
     atoms = structure()
     atoms.pbc = [True, True, False]
