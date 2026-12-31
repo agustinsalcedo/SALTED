@@ -14,9 +14,28 @@ from salted import basis, get_averages, sph_utils
 from salted.cp2k.utils import compute_charge_and_dipole, scale_grad_coefs, read_local_pseudo
 from salted.sys_utils import ParseConfig, build_featomic_hyper_params, check_MPI_tasks_count, compute_Mcut, distribute_jobs, format_index_ranges
 
+# What build() reads from files, kept between calls because build() runs at every MD step (see read_inputs)
+_inputs = {}
+
+def read_inputs(weights):
+    """Return inp.yaml, parsed, and the files build() has read so far (None or absent = not read yet).
+
+    Everything is dropped and read again if the working directory or inp.yaml changes, or if the caller
+    passes another model (weights is the array returned by init_pred.build).
+    """
+    inp_fpath = ParseConfig().inp_fpath
+    stat = os.stat(inp_fpath)
+    stamp = (inp_fpath, stat.st_mtime_ns, stat.st_size)
+    if _inputs.get("stamp") != stamp or _inputs["weights"] is not weights:
+        inp = ParseConfig().parse_input()
+        _inputs.clear()
+        _inputs.update(stamp=stamp, weights=weights, inp=inp, wigner3j={}, av_coefs=None, pseudo=None)
+    return _inputs
+
 def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_integrals,dipole_integrals,comm,size,rank,lcut,gradient,structure):
 
-    inp = ParseConfig().parse_input()
+    inputs = read_inputs(weights)
+    inp = inputs["inp"]
 
     # frequently used parameters
     saltedpath = inp.salted.saltedpath
@@ -128,9 +147,11 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
         llmax, llvec = sph_utils.get_angular_indexes_symmetric(lam,nang1,nang2)
  
         # Load the relevant Wigner-3J symbols associated with the given triplet (lam, lmax1, lmax2)
-        wigner3j = np.loadtxt(os.path.join(
-            saltedpath, "wigners", f"wigner_lam-{lam}_lmax1-{nang1}_lmax2-{nang2}.dat"
-        ))
+        if lam not in inputs["wigner3j"]:
+            inputs["wigner3j"][lam] = np.loadtxt(os.path.join(
+                saltedpath, "wigners", f"wigner_lam-{lam}_lmax1-{nang1}_lmax2-{nang2}.dat"
+            ))
+        wigner3j = inputs["wigner3j"][lam]
         wigdim = wigner3j.size
       
         # Compute complex to real transformation matrix for the given lambda value
@@ -235,7 +256,9 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
     
     # Load spherical averages if required
     if average:
-        av_coefs = get_averages.load(inp)
+        if inputs["av_coefs"] is None:
+            inputs["av_coefs"] = get_averages.load(inp)
+        av_coefs = inputs["av_coefs"]
     
     Tsize = 0
     for iat in range(natoms):
@@ -314,8 +337,10 @@ def build(lmax,nmax,lmax_max,weights,power_env_sparse,Mspe,Vmat,vfps,charge_inte
     
     if inp.qm.qmcode=="cp2k":
 
-        bdir = osp.join(inp.salted.saltedpath,"basis")
-        pseudocharge, rloc = read_local_pseudo(species, bdir)
+        if inputs["pseudo"] is None:
+            bdir = osp.join(inp.salted.saltedpath,"basis")
+            inputs["pseudo"] = read_local_pseudo(species, bdir)
+        pseudocharge, rloc = inputs["pseudo"]
 
         lcuts = {}
         for spe in species:
