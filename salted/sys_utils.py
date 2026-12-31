@@ -855,6 +855,12 @@ class ParseConfig:
                     bool,
                     check_conditions_alpha_only,
                 ),  # for condition details, see the function docstring
+                "lode": (
+                    False,
+                    "featomic",
+                    str,
+                    lambda inp, val: val in ("featomic", "salted"),
+                ),  # code computing the LODE expansion in salted_prediction without gradients, see salted/lode.py
             },
             "descriptor": {
                 "rep1": rep_template,  # descriptor 1

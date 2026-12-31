@@ -72,6 +72,7 @@ Remember to set `inp.predict` if one wants to predict densities.
 | `predname` | `str` | Required if predict | A label to identify a particular set of predictions. |
 | `predict_data` | `str` | Required if predict and `qmcode=aims` | Path to ab initio output for prediction, relative to path2qm. |
 | `alpha_only` | `bool` | `False` | Whether to limit predictions to the subset of coefficients associated with the calculation of the polarizability tensor. Only usable in combintation with `saltedtype=density-response` and `qmcode=cp2k`. |
+| `lode` | `Literal["featomic"] \| Literal["salted"]` | `"featomic"` | The code that computes the LODE expansion (descriptors of type `V`) in `salted.salted_prediction` without gradients. This is a performance setting: `"salted"` gives the same results as `"featomic"` up to rounding, so it can be used with any trained model, and it is much faster and needs less memory for large cells. Training, `salted.prediction` and predictions with gradients always use featomic. |
 
 ### ML (GPR) variables `inp.gpr`
 
